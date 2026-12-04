@@ -1,7 +1,7 @@
 # xmip-core-provision-internal-ca
 
 The cluster's own certificate authority. A technology of
-[xmip-core-provision](https://github.com/IlleNilsson/xmip-core-provision).
+[xmip-core-provision](https://github.com/xmip-io/xmip-core-provision).
 
 ## What it does
 
@@ -87,4 +87,4 @@ its account across a restart, and a stranger may not revoke.
 through `LEGO_CA_CERTIFICATES` alone, obtains by http-01, is told by
 renewal information it is not due, revokes, and renews at once. The
 workflow is manual-only and calls the versioned shared workflow at
-`IlleNilsson/.github@v1`.
+`xmip-io/.github@v1`.
