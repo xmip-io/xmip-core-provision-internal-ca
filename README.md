@@ -32,7 +32,13 @@ The cluster's own certificate authority. A technology of
   authority's directory and anchor as `acme` settings. The node holding the
   authority issues its own directly (`InternalCa`). `xmip-service` serves it
   where `[provision.node]` names `serve` (ADR-0034, amendment 2026-10-22):
-  the premises' own ACME service, for any standard client — the directory
+  the premises' own ACME service, for any standard client a node of the
+  cluster runs. It takes an order only where its first name, the
+  certificate's subject, is one of the cluster's nodes, as the slice the
+  serving node runs lists them (`[service] nodes`), and answers
+  `rejectedIdentifier` to any other (ADR-0034, amendment 2026-12-06); until
+  2026-12-06 it issued to any client that proved a name, a certificate
+  Xmip Storage admitted as a node's. The directory
   names `revokeCert` and `renewalInfo` and needs no external account;
   accounts are kept in the authority's folder (`acme/accounts/`) and
   outlive a restart; orders and authorizations say when they expire, a day
@@ -48,7 +54,11 @@ The cluster's own certificate authority. A technology of
   once.
 - **Revokes** (`revokeCert`): by the account the certificate was issued to
   (`acme/ordered/<serial>`) or signed by the certificate's own key, into the
-  authority's register and its list at once.
+  authority's register and its list at once; the certificate presented is
+  held byte for byte to the one the register keeps under its serial
+  (`Register::issued`), so a serial alone never stands for one. Until
+  2026-12-06 a certificate of any signer carrying a serial seen on the
+  premises, with the key that signed the request, revoked the node's.
 - **Publishes** (`Publishing`, `publish`): its revocation list at `/crl` and
   its certificate at `/authority.cer` and `/authority.pem`, over plain HTTP,
   the addresses every leaf names where `published_at` is set; the same three
@@ -97,15 +107,17 @@ published_at = "http://ca.xmip.test:8080"
 ```
 
 `xmip-service --listening` names both ports, so the environment opens them.
-Any standard ACME client on the premises uses it — lego, the Go client, is
-proved against it with renewal information (RFC 9773) and revocation:
+Any standard ACME client a node of the cluster runs uses it, for that node,
+the node's name first — lego, the Go client, is proved against it with
+renewal information (RFC 9773) and revocation, here for the node DS1, its
+name as a host name writes it, `ds1`:
 
 ```powershell
 $env:LEGO_CA_CERTIFICATES = 'D:\Xmip\authority.crt'   # --export --format pem wrote it
 lego run --server https://ca.xmip.test:14000/directory --accept-tos `
-    --email operator@example.org --domains web1.xmip.test --http
+    --email operator@example.org --domains ds1 --http
 lego certificates revoke --server https://ca.xmip.test:14000/directory `
-    --cert.name web1.xmip.test --reason 4
+    --cert.name ds1 --reason 4
 ```
 
 Inspect the authority, revoke from it, hand its anchor out and back it up:

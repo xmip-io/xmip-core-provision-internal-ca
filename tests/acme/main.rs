@@ -18,7 +18,8 @@ use support::{Place, configured, free_port, loopback, zone};
 use xmip_core_provision_internal_ca as internal_ca;
 
 /// The name every certificate here is for: the loopback host, which the
-/// authority's http-01 check and the TLS client both reach.
+/// authority's http-01 check and the TLS client both reach, and the
+/// cluster's one node, which the authority issues to alone.
 const HOST: &str = "localhost";
 
 /// The authority, kept in `place`, served on loopback.
@@ -41,7 +42,7 @@ fn authority(place: &Path, dns: Option<Arc<dyn DnsLookup>>, port: u16) -> (Inter
     let ca = InternalCa::configured(&read.settings);
     let names = vec![HOST.to_string()];
     let serving = ca
-        .serve(place, &loopback(0), &names, dns)
+        .serve(place, &loopback(0), &names, &names, dns)
         .expect("the authority serves ACME");
     (ca, serving)
 }
@@ -293,7 +294,8 @@ fn mutual(server: &Provisioned, client: &Provisioned) {
     let wait = Duration::from_secs(5);
     let config = Arc::new(identity(server).server().expect("server config"));
     let (heard, hearing) = std::sync::mpsc::channel();
-    let serving = Listening::start(&loopback(0), "mutual", move |tcp| {
+    let serving = Listening::start(&loopback(0), "mutual", move |connection| {
+        let tcp = connection.tcp;
         let _ = tcp.set_read_timeout(Some(wait));
         let Ok(mut stream) = tls::server(tcp, Arc::clone(&config)) else {
             return;

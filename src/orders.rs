@@ -16,7 +16,13 @@ use crate::validation;
 const PENDING: i64 = 86_400;
 
 impl Books {
-    /// `newOrder`: an authorization a name, each with its challenges.
+    /// `newOrder`: an authorization a name, each with its challenges. Taken
+    /// only where its first name, the certificate's subject, is one of the
+    /// cluster's nodes: the authority issues node certificates, and to the
+    /// cluster's nodes alone (ADR-0034, amendment 2026-12-06). Until
+    /// 2026-12-06 it issued one to any client that proved a name, a node's
+    /// certificate that Xmip Storage admitted as a node's (the code review
+    /// of 2026-12-06).
     pub(crate) fn new_order(&self, from: &Asked) -> Result<Response, Problem> {
         let identifiers = from
             .payload
@@ -41,6 +47,17 @@ impl Books {
                 ));
             }
             names.push(value.to_ascii_lowercase());
+        }
+        let subject = names.first().map_or("", String::as_str);
+        if !tls::Name::one_of(subject, &self.policy.nodes) {
+            return Err(Problem::new(
+                400,
+                "rejectedIdentifier",
+                format!(
+                    "the cluster's authority issues to the cluster's nodes alone, the first \
+                     name an order gives its subject, and {subject} is none of them"
+                ),
+            ));
         }
         self.replaces(from)?;
         let expires = provision::now() + PENDING;
@@ -302,4 +319,105 @@ fn challenge_json(kind: &str, url: &str, token: &str, status: &str, error: Optio
         });
     }
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use acme::signed::{Signer, sign};
+    use jose::jwk::Key;
+    use net::http::{Request, Response};
+    use provision::KeyPair;
+    use serde_json::{Value, json};
+
+    use crate::Authority;
+    use crate::books::{Books, Policy};
+
+    /// Where the books say they are reached.
+    const BASE: &str = "https://ca.example";
+
+    /// `books`' answer to `payload` posted to `path`, signed by `key` as
+    /// `signer`.
+    fn posted(
+        books: &Books,
+        key: &KeyPair,
+        signer: &Signer,
+        path: &str,
+        payload: &Value,
+    ) -> Response {
+        let given = books.answer(&Request::new("GET", "/new-nonce"));
+        let nonce = given
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Replay-Nonce")
+            .map(|(_, value)| value.clone())
+            .expect("a nonce");
+        let url = format!("{BASE}{path}");
+        let body = sign(key, signer, &nonce, &url, Some(payload)).expect("signed");
+        books.answer(&Request::new("POST", path).body(&body))
+    }
+
+    fn said(response: &Response) -> String {
+        String::from_utf8_lossy(&response.body).into_owned()
+    }
+
+    /// Until 2026-12-06 the cluster's authority took an order for any name
+    /// a client proved, and issued it a node's certificate, which Xmip
+    /// Storage admitted as a node's.
+    #[test]
+    fn an_order_whose_subject_is_none_of_the_cluster_s_nodes_is_refused() {
+        let authority =
+            Authority::create("Ordering Root", provision::now(), 86_400).expect("an authority");
+        let policy = Policy {
+            lifetime: 3_600,
+            challenge_port: 80,
+            nodes: vec!["Store-02".to_string()],
+            dns: None,
+        };
+        let books = Books::new(BASE.to_string(), Arc::new(authority), policy);
+        let key = KeyPair::generate().expect("an account key");
+        let jwk = Key::p256_point(None, key.point()).expect("a JWK");
+        let agreed = json!({ "termsOfServiceAgreed": true });
+        let opened = posted(&books, &key, &Signer::Key(jwk), "/new-account", &agreed);
+        assert_eq!(opened.status, 201, "{}", said(&opened));
+        let account = opened
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Location")
+            .map(|(_, value)| value.clone())
+            .expect("the account's URL");
+        let order = |names: &[&str]| {
+            let identifiers: Vec<Value> = names
+                .iter()
+                .map(|name| json!({ "type": "dns", "value": name }))
+                .collect();
+            let asked = json!({ "identifiers": identifiers });
+            posted(
+                &books,
+                &key,
+                &Signer::Account(account.clone()),
+                "/new-order",
+                &asked,
+            )
+        };
+
+        let refused = order(&["thief.example", "store-02"]);
+        assert_eq!(refused.status, 400, "{}", said(&refused));
+        assert!(
+            said(&refused).contains("rejectedIdentifier"),
+            "{}",
+            said(&refused)
+        );
+        assert!(
+            said(&refused).contains("thief.example"),
+            "{}",
+            said(&refused)
+        );
+
+        let taken = order(&["store-02", "store-02.example"]);
+        assert_eq!(taken.status, 201, "a node's name first: {}", said(&taken));
+        let cased = order(&["STORE-02"]);
+        assert_eq!(cased.status, 201, "case aside: {}", said(&cased));
+    }
 }

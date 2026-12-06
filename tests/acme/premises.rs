@@ -43,7 +43,9 @@ fn premises(place: &Path, port: u16, publish: u16) -> (InternalCa, Serving, Publ
     .expect("the authority's settings");
     let ca = InternalCa::configured(&read.settings);
     let names = vec![HOST.to_string()];
-    let serving = ca.serve(place, &loopback(0), &names, None).expect("serves");
+    let serving = ca
+        .serve(place, &loopback(0), &names, &names, None)
+        .expect("serves");
     let publishing = ca
         .publish(place, &loopback(publish), &names)
         .expect("publishes");

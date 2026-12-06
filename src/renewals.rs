@@ -80,13 +80,13 @@ impl Books {
     /// `revokeCert` signed by an account: one this authority issued the
     /// certificate to.
     pub(crate) fn revoke_by_account(&self, from: &Asked) -> Result<Response, Problem> {
-        let (read, reason) = asked(&from.payload)?;
+        let (der, read, reason) = asked(&from.payload)?;
         if self.ordered_by(&read.serial_hex()) != Some(from.account) {
             return Err(Problem::unauthorized(
                 "this account was not issued the certificate",
             ));
         }
-        self.revoked(&read, reason)
+        self.revoked(&der, &read, reason)
     }
 
     /// `revokeCert` signed by the certificate's own key.
@@ -94,23 +94,35 @@ impl Books {
         if !signed.verified_by(key) {
             return Err(Problem::unauthorized("the signature is not the key's"));
         }
-        let (read, reason) = asked(&signed.json()?)?;
+        let (der, read, reason) = asked(&signed.json()?)?;
         let point = tls::certificate::point_of(&read.public_key_info)?;
         if key.point() != Some(point.as_slice()) {
             return Err(Problem::unauthorized(
                 "the request is signed by another key than the certificate's",
             ));
         }
-        self.revoked(&read, reason)
+        self.revoked(&der, &read, reason)
     }
 
-    /// The certificate revoked in the register and listed at once.
-    fn revoked(&self, read: &Certificate, reason: Reason) -> Result<Response, Problem> {
-        match self
-            .authority
-            .issuer()
-            .revoke(&read.serial_hex(), reason, provision::now())
-        {
+    /// The certificate presented, `der`, revoked in the register and listed
+    /// at once: only where it is, byte for byte, the one this authority
+    /// signed under its serial (`Register::issued`), so a serial alone never
+    /// stands for a certificate. Until 2026-12-06 the serial alone was read:
+    /// a certificate of any signer, carrying a serial seen on the premises
+    /// and the key that signed the request, revoked the node's certificate
+    /// of that serial (the code review of 2026-12-06).
+    fn revoked(&self, der: &[u8], read: &Certificate, reason: Reason) -> Result<Response, Problem> {
+        let serial = read.serial_hex();
+        let issuer = self.authority.issuer();
+        let signed = issuer
+            .register()
+            .and_then(|register| register.issued(&serial).ok());
+        if signed.as_deref() != Some(der) {
+            return Err(Problem::unauthorized(
+                "the certificate is not one this authority signed, as it signed it",
+            ));
+        }
+        match issuer.revoke(&serial, reason, provision::now()) {
             Ok(_) => Ok(Response::new(200)),
             Err(refused) if refused.message.contains("revoked already") => {
                 Err(Problem::new(400, "alreadyRevoked", refused.message))
@@ -120,9 +132,9 @@ impl Books {
     }
 }
 
-/// The certificate a `revokeCert` names and the reason it gives, held to
-/// the reasons this authority revokes for.
-fn asked(payload: &Value) -> Result<(Certificate, Reason), Problem> {
+/// The certificate a `revokeCert` names, as sent and as read, and the
+/// reason it gives, held to the reasons this authority revokes for.
+fn asked(payload: &Value) -> Result<(Vec<u8>, Certificate, Reason), Problem> {
     let der = payload
         .get("certificate")
         .and_then(Value::as_str)
@@ -135,5 +147,112 @@ fn asked(payload: &Value) -> Result<(Certificate, Reason), Problem> {
         Some(code) => Reason::of_code(code)
             .map_err(|refused| Problem::new(400, "badRevocationReason", refused.message))?,
     };
-    Ok((Certificate::read(&der)?, reason))
+    let read = Certificate::read(&der)?;
+    Ok((der, read, reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use acme::signed::{Signer, sign};
+    use jose::jwk::Key;
+    use net::http::{Request, Response};
+    use provision::{KeyPair, Purpose};
+    use serde_json::json;
+    use tls::certificate::Certificate;
+
+    use crate::Authority;
+    use crate::books::{Books, Policy};
+
+    /// Where the books say they are reached.
+    const BASE: &str = "https://ca.example";
+
+    /// `books`' answer to a `revokeCert` for `der`, signed by `key` itself.
+    fn revoke(books: &Books, key: &KeyPair, der: &[u8]) -> Response {
+        let given = books.answer(&Request::new("GET", "/new-nonce"));
+        let nonce = given
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Replay-Nonce")
+            .map(|(_, value)| value.clone())
+            .expect("a nonce");
+        let jwk = Key::p256_point(None, key.point()).expect("a JWK");
+        let payload = json!({ "certificate": codec::base64::encode_url_unpadded(der) });
+        let url = format!("{BASE}/revoke-cert");
+        let body = sign(key, &Signer::Key(jwk), &nonce, &url, Some(&payload)).expect("signed");
+        books.answer(&Request::new("POST", "/revoke-cert").body(&body))
+    }
+
+    /// `der` with the key `from` it holds swapped for `to`, as anyone who
+    /// saw the certificate can make it: its serial and every other byte
+    /// kept, its signature no longer the authority's.
+    fn swapped(der: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+        assert_eq!(from.len(), to.len(), "two P-256 keys, alike in length");
+        let at = der
+            .windows(from.len())
+            .position(|window| window == from)
+            .expect("the key in the certificate");
+        let mut forged = der.to_vec();
+        forged[at..at + to.len()].copy_from_slice(to);
+        forged
+    }
+
+    /// Until 2026-12-06 the forged certificate below revoked the node's.
+    #[test]
+    fn a_certificate_under_a_serial_this_authority_signed_is_revoked_only_as_it_was_signed() {
+        let place = file::temporary::Folder::new("internal-ca-revoke");
+        let now = provision::now();
+        let authority = Authority::kept(&place, "Revoking Root", now, 86_400).expect("kept");
+        let node = KeyPair::generate().expect("the node's key");
+        let names = ["node-1.example".to_string()];
+        let chain = authority
+            .issue(
+                &node.public_key_info(),
+                &names,
+                Purpose::Node,
+                now,
+                now + 3_600,
+            )
+            .expect("issued");
+        let der = codec::pem::decode("CERTIFICATE", &chain)
+            .expect("PEM")
+            .remove(0);
+        let serial = Certificate::read(&der).expect("read").serial_hex();
+        let policy = Policy {
+            lifetime: 3_600,
+            challenge_port: 80,
+            nodes: names.to_vec(),
+            dns: None,
+        };
+        let books = Books::new(BASE.to_string(), Arc::new(authority), policy);
+        let revoked_now = || {
+            let register = books.authority.issuer().register().expect("a register");
+            register.find(&serial).expect("kept").revoked.is_some()
+        };
+
+        let thief = KeyPair::generate().expect("a key of its own");
+        let forged = swapped(&der, &node.public_key_info(), &thief.public_key_info());
+        assert_eq!(
+            Certificate::read(&forged).expect("reads").serial_hex(),
+            serial
+        );
+        let refused = revoke(&books, &thief, &forged);
+        assert_eq!(
+            refused.status,
+            403,
+            "{}",
+            String::from_utf8_lossy(&refused.body)
+        );
+        assert!(!revoked_now(), "the node's certificate stands");
+
+        let revoked = revoke(&books, &node, &der);
+        assert_eq!(
+            revoked.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&revoked.body)
+        );
+        assert!(revoked_now(), "revoked by its own key, as it was signed");
+    }
 }

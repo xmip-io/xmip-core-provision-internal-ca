@@ -83,6 +83,7 @@ mod tests {
         let policy = Policy {
             lifetime: 3_600,
             challenge_port: 80,
+            nodes: Vec::new(),
             dns: None,
         };
         let books = Books::new(

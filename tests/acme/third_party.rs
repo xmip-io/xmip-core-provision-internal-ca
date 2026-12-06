@@ -1,7 +1,9 @@
 //! A standard third-party ACME client on the premises against the
 //! cluster's authority (ADR-0034, amendment 2026-10-22): lego, the Go
 //! client, one binary with nothing installed, run from where
-//! `XMIP_ACME_LEGO` names it. It obtains a certificate by http-01, is told
+//! `XMIP_ACME_LEGO` names it, for a node of the cluster, the one name the
+//! authority issues to here (ADR-0034, amendment 2026-12-06). It obtains a
+//! certificate by http-01, is told
 //! by renewal information (RFC 9773) that it is not yet due, revokes it,
 //! and is told to renew it at once, which it does, saying the certificate
 //! its order replaces. Without `XMIP_ACME_LEGO` the test says SKIPPED and
@@ -87,7 +89,7 @@ fn lego_obtains_renews_by_renewal_information_and_revokes_against_the_authority(
     let ca = InternalCa::configured(&read.settings);
     let names = vec![HOST.to_string()];
     let serving = ca
-        .serve(&place.0, &loopback(0), &names, None)
+        .serve(&place.0, &loopback(0), &names, &names, None)
         .expect("serves");
     let authority = ca.authority(&place.0, &names).expect("kept");
     let anchor = place.0.join("anchor.pem");

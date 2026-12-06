@@ -40,6 +40,10 @@ pub struct Policy {
     pub lifetime: i64,
     /// The port http-01 is asked on.
     pub challenge_port: u16,
+    /// The cluster's nodes, by name: an order is taken only where its
+    /// first name, the certificate's subject, is one of them
+    /// (`tls::Name::one_of`; ADR-0034, amendment 2026-12-06).
+    pub nodes: Vec<String>,
     /// The DNS lookup dns-01 is validated by; without one, http-01 alone is
     /// offered.
     pub dns: Option<Arc<dyn DnsLookup>>,

@@ -3,23 +3,21 @@
 //!
 //! HTTPS through Xmip's own TLS, the server presenting a certificate the
 //! authority issued itself for the names it is reached by; a node trusts it
-//! through the anchor it already holds. One connection a request, one
-//! request at a time.
+//! through the anchor it already holds. One connection a request, the
+//! connections answered side by side, each within one deadline in all, its
+//! handshake, request and answer (`acme::Listening`).
 
-use std::io::{BufReader, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::BufReader;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
-use std::time::Duration;
 
-use acme::Listening;
+use acme::{Connection, Listening};
 use net::http::{Response, read_request_or_refuse, write_response};
 use provision::{KeyPair, ProvisionError, Purpose, Result};
+use tls::bounded::{Exchange, handshaken_by};
 
 use crate::Authority;
 use crate::books::{Books, Policy};
-
-/// How long one connection is given.
-const PATIENCE: Duration = Duration::from_secs(10);
 
 /// The authority's ACME server, answering until dropped.
 pub struct Serving {
@@ -72,9 +70,13 @@ impl Serving {
             policy,
         ));
         let directory = books.directory();
-        let listening = Listening::on(listener, "the cluster authority's ACME", move |tcp| {
-            answer(tcp, &config, &books);
-        })?;
+        let listening = Listening::on(
+            listener,
+            "the cluster authority's ACME",
+            move |connection| {
+                answer(&connection, &config, &books);
+            },
+        )?;
         Ok(Self {
             directory,
             listening,
@@ -95,19 +97,24 @@ impl Serving {
 }
 
 /// One connection: the handshake, one request, its answer, `400` where
-/// HTTP refuses the request.
-fn answer(tcp: TcpStream, config: &Arc<tls::ServerConfig>, books: &Books) {
-    let _ = tcp.set_read_timeout(Some(PATIENCE));
-    let _ = tcp.set_write_timeout(Some(PATIENCE));
-    let Ok(mut stream) = tls::server(tcp, Arc::clone(config)) else {
+/// HTTP refuses the request; all of it within the connection's deadline,
+/// and ended where its listener stops.
+fn answer(connection: &Connection, config: &Arc<tls::ServerConfig>, books: &Books) {
+    let Ok(tcp) = connection.tcp.try_clone() else {
         return;
     };
-    let Ok(Some(request)) = read_request_or_refuse(&mut BufReader::new(&mut stream)) else {
+    let Ok(mut guarded) = tls::server(tcp, Arc::clone(config)) else {
         return;
     };
-    let _ = write_response(&mut stream, &books.answer(&request));
-    stream.conn.send_close_notify();
-    let _ = stream.flush();
+    if handshaken_by(&mut guarded, connection.until, connection.watch()).is_err() {
+        return;
+    }
+    let mut exchange = Exchange::until(&mut guarded, connection.until, connection.watch());
+    let Ok(Some(request)) = read_request_or_refuse(&mut BufReader::new(&mut exchange)) else {
+        return;
+    };
+    let _ = write_response(&mut exchange, &books.answer(&request));
+    let _ = exchange.close();
 }
 
 /// What the authority publishes, as `GET` answers it: its revocation list
@@ -149,20 +156,22 @@ impl Publishing {
     ///
     /// Where `listen` cannot be bound.
     pub fn start(authority: Arc<Authority>, listen: &str) -> Result<Self> {
-        let listening =
-            Listening::start(listen, "the cluster authority's publication", move |tcp| {
-                let _ = tcp.set_read_timeout(Some(PATIENCE));
-                let _ = tcp.set_write_timeout(Some(PATIENCE));
-                let mut connection = BufReader::new(tcp);
-                let Ok(Some(request)) = read_request_or_refuse(&mut connection) else {
+        let listening = Listening::start(
+            listen,
+            "the cluster authority's publication",
+            move |connection| {
+                let mut bounded = connection.bounded();
+                let mut reading = BufReader::new(&mut bounded);
+                let Ok(Some(request)) = read_request_or_refuse(&mut reading) else {
                     return;
                 };
                 let answer = (request.method == "GET")
                     .then(|| published(&authority, &request.path))
                     .flatten()
                     .unwrap_or_else(|| Response::new(404));
-                let _ = write_response(connection.get_mut(), &answer);
-            })?;
+                let _ = write_response(reading.get_mut(), &answer);
+            },
+        )?;
         Ok(Self { listening })
     }
 

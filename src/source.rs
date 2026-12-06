@@ -168,8 +168,9 @@ impl InternalCa {
     }
 
     /// Answer ACME on `listen` for the authority kept in `keep`, reached by
-    /// `names`, validating dns-01 through `dns` where there is one, else
-    /// against `dns_server` where it names one.
+    /// `names`, issuing to the cluster's `nodes` alone, validating dns-01
+    /// through `dns` where there is one, else against `dns_server` where it
+    /// names one.
     ///
     /// # Errors
     ///
@@ -179,6 +180,7 @@ impl InternalCa {
         keep: &Path,
         listen: &str,
         names: &[String],
+        nodes: &[String],
         dns: Option<Arc<dyn DnsLookup>>,
     ) -> Result<Serving> {
         let dns = dns.or_else(|| {
@@ -189,6 +191,7 @@ impl InternalCa {
         let policy = Policy {
             lifetime: self.lifetime,
             challenge_port: self.challenge_port,
+            nodes: nodes.to_vec(),
             dns,
         };
         Serving::start(
