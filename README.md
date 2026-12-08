@@ -13,7 +13,8 @@ The cluster's own certificate authority. A technology of
   `authority.key` and `authority.pem` — in the purpose's place; that
   certificate is the anchor every node trusts. How it is made and kept is
   the capability's, `Issuer::kept_or_made`, which keeps a web host's
-  authority on this machine the same way: both are
+  authority on this machine the same way, `Issuer::named_or_made` signing
+  that one anew where it names another than its caller asks: both are
   private files (`xmip-core-secret`'s `private_file`) in a private folder;
   the key is written first, never over one, then a certificate for
   whichever key is kept, so makers racing for one folder and a crash
