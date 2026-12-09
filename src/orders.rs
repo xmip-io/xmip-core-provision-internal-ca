@@ -30,7 +30,7 @@ impl Books {
             .and_then(Value::as_array)
             .filter(|listed| !listed.is_empty())
             .ok_or_else(|| Problem::malformed("an order names its identifiers"))?;
-        let mut names = Vec::new();
+        let mut names = Vec::with_capacity(identifiers.len());
         for identifier in identifiers {
             let value = identifier
                 .get("value")
@@ -60,20 +60,21 @@ impl Books {
             ));
         }
         self.replaces(from)?;
-        let expires = provision::now() + PENDING;
+        let expires = provision::now().saturating_add(PENDING);
         let mut state = self.state();
-        let mut authorizations = Vec::new();
+        let mut authorizations = Vec::with_capacity(names.len());
         for name in &names {
-            authorizations.push(state.authorizations.insert(AuthorizationBook {
+            let (number, _) = state.authorizations.insert(AuthorizationBook {
                 account: from.account,
                 name: name.clone(),
                 token: codec::base64::encode_url_unpadded(&codec::random::array::<32>()),
                 status: "pending",
                 error: None,
                 expires,
-            }));
+            });
+            authorizations.push(number);
         }
-        let index = state.orders.insert(OrderBook {
+        let (index, order) = state.orders.insert(OrderBook {
             account: from.account,
             names,
             authorizations,
@@ -81,13 +82,8 @@ impl Books {
             chain: None,
             expires,
         });
-        let body = self.order_json(
-            state
-                .orders
-                .get(index)
-                .expect("the order should be there, kept just now"),
-            index,
-        );
+        let body = self.order_json(order, index);
+        drop(state);
         Ok(json_response(201, &body).header("Location", &self.url(&format!("/order/{index}"))))
     }
 
@@ -99,14 +95,18 @@ impl Books {
             .get(index)
             .filter(|order| order.account == from.account)
             .ok_or_else(|| Problem::new(404, "malformed", "no such order"))?;
-        Ok(json_response(200, &self.order_json(order, index)))
+        let body = self.order_json(order, index);
+        drop(state);
+        Ok(json_response(200, &body))
     }
 
     /// An authorization, with the challenges it may be proven by.
     pub(crate) fn authorization(&self, from: &Asked, index: usize) -> Result<Response, Problem> {
         let state = self.state();
         let found = owned(&state.authorizations, from, index)?;
-        Ok(json_response(200, &self.authorization_json(found, index)))
+        let body = self.authorization_json(found, index);
+        drop(state);
+        Ok(json_response(200, &body))
     }
 
     /// A challenge answered: validated at once, and the authorization and
@@ -117,12 +117,15 @@ impl Books {
         index: usize,
         kind: &str,
     ) -> Result<Response, Problem> {
-        let (name, token, key) = {
-            let state = self.state();
-            let found = owned(&state.authorizations, from, index)?;
-            let key = state.accounts[from.account].clone();
-            (found.name.clone(), found.token.clone(), key)
-        };
+        let state = self.state();
+        let found = owned(&state.authorizations, from, index)?;
+        let key = state
+            .accounts
+            .get(from.account)
+            .cloned()
+            .ok_or_else(|| Problem::new(400, "accountDoesNotExist", "no such account"))?;
+        let (name, token) = (found.name.clone(), found.token.clone());
+        drop(state);
         let authorization = acme::key_authorization(&key, &token)?;
         let checked = match (kind, &self.policy.dns) {
             ("http-01", _) => {
@@ -178,7 +181,10 @@ impl Books {
     }
 
     /// `finalize`: the CSR's names must be the order's, and the certificate
-    /// is issued for its key.
+    /// is issued for its key. The order is `processing` while it is issued
+    /// (RFC 8555 section 7.1.6), outside the lock, so signing and the
+    /// register's write hold no other request up; a failed issue leaves it
+    /// `ready` again.
     pub(crate) fn finalize(&self, from: &Asked, index: usize) -> Result<Response, Problem> {
         let request = from
             .payload
@@ -193,6 +199,12 @@ impl Books {
         Purpose::Node
             .admit(&requested)
             .map_err(|failure| Problem::new(400, "badCSR", failure.message))?;
+        let mut asked: Vec<String> = requested
+            .names
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        asked.sort();
         let mut state = self.state();
         let order = state
             .orders
@@ -206,13 +218,7 @@ impl Books {
                 format!("the order is {}", order.status),
             ));
         }
-        let mut asked: Vec<String> = requested
-            .names
-            .iter()
-            .map(|name| name.to_ascii_lowercase())
-            .collect();
         let mut ordered: Vec<&str> = order.names.iter().map(String::as_str).collect();
-        asked.sort();
         ordered.sort_unstable();
         if asked != ordered {
             return Err(Problem::new(
@@ -221,15 +227,36 @@ impl Books {
                 "the CSR names other names than the order",
             ));
         }
+        order.status = "processing";
+        let names = order.names.clone();
+        drop(state);
         let now = provision::now();
-        let chain = self.authority.issue(
-            &requested.public_key_info,
-            &order.names,
-            Purpose::Node,
-            now,
-            now + self.policy.lifetime,
-        )?;
-        let serial = tls::certificate::Certificate::first(&chain)?.serial_hex();
+        let issued = self
+            .authority
+            .issue(
+                &requested.public_key_info,
+                &names,
+                Purpose::Node,
+                now,
+                now.saturating_add(self.policy.lifetime),
+            )
+            .map_err(Problem::from)
+            .and_then(|chain| {
+                let serial = tls::certificate::Certificate::first(&chain)?.serial_hex();
+                Ok((chain, serial))
+            });
+        let mut state = self.state();
+        let order = state
+            .orders
+            .get_mut(index)
+            .ok_or_else(|| Problem::new(404, "malformed", "the order expired"))?;
+        let (chain, serial) = match issued {
+            Ok(issued) => issued,
+            Err(problem) => {
+                order.status = "ready";
+                return Err(problem);
+            }
+        };
         order.chain = Some(chain);
         order.status = "valid";
         let body = self.order_json(order, index);
@@ -245,11 +272,13 @@ impl Books {
             .orders
             .get(index)
             .filter(|order| order.account == from.account)
-            .and_then(|order| order.chain.clone())
+            .and_then(|order| order.chain.as_deref())
             .ok_or_else(|| Problem::new(404, "malformed", "no such certificate"))?;
-        Ok(Response::new(200)
+        let answer = Response::new(200)
             .header("Content-Type", "application/pem-certificate-chain")
-            .body(chain.as_bytes()))
+            .body(chain.as_bytes());
+        drop(state);
+        Ok(answer)
     }
 
     fn order_json(&self, order: &OrderBook, index: usize) -> Value {
@@ -270,8 +299,13 @@ impl Books {
             "finalize": self.url(&format!("/finalize/{index}")),
             "expires": rfc3339(order.expires),
         });
-        if order.chain.is_some() {
-            body["certificate"] = Value::String(self.url(&format!("/certificate/{index}")));
+        if order.chain.is_some()
+            && let Some(fields) = body.as_object_mut()
+        {
+            fields.insert(
+                "certificate".to_string(),
+                Value::String(self.url(&format!("/certificate/{index}"))),
+            );
         }
         body
     }
@@ -318,11 +352,16 @@ fn owned<'a>(
 
 fn challenge_json(kind: &str, url: &str, token: &str, status: &str, error: Option<&str>) -> Value {
     let mut body = json!({ "type": kind, "url": url, "token": token, "status": status });
-    if let Some(detail) = error {
-        body["error"] = json!({
-            "type": "urn:ietf:params:acme:error:incorrectResponse",
-            "detail": detail,
-        });
+    if let Some(detail) = error
+        && let Some(fields) = body.as_object_mut()
+    {
+        fields.insert(
+            "error".to_string(),
+            json!({
+                "type": "urn:ietf:params:acme:error:incorrectResponse",
+                "detail": detail,
+            }),
+        );
     }
     body
 }

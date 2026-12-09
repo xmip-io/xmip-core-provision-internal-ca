@@ -39,8 +39,9 @@ impl Books {
             .ok_or_else(|| Problem::new(404, "malformed", "this authority issued no such"))?;
         let (start, end) = match &found.revoked {
             Some(_) => {
+                // Two hours ago to one: a window already passed.
                 let now = provision::now();
-                (now - 2 * 3_600, now - 3_600)
+                (now.saturating_sub(7_200), now.saturating_sub(3_600))
             }
             None => window(found.not_before, found.not_after),
         };

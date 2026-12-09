@@ -26,7 +26,7 @@ pub trait DnsLookup: Send + Sync {
 /// # Errors
 ///
 /// Where nothing answers, or the answer is another.
-pub fn http01(name: &str, port: u16, token: &str, authorization: &str) -> Result<()> {
+pub(crate) fn http01(name: &str, port: u16, token: &str, authorization: &str) -> Result<()> {
     let wait = Some(Duration::from_secs(10));
     let tcp = net::connect((name, port), wait).map_err(|failure| {
         ProvisionError::new(format!("http-01 found nothing at {name}:{port}: {failure}"))
@@ -38,14 +38,14 @@ pub fn http01(name: &str, port: u16, token: &str, authorization: &str) -> Result
     write_request(&mut writer, &request).map_err(|failure| ProvisionError::new(failure.message))?;
     let answer = read_response(&mut BufReader::new(tcp))
         .map_err(|failure| ProvisionError::new(failure.message))?;
-    if answer.status == 200 && answer.body.trim_ascii() == authorization.as_bytes() {
-        Ok(())
-    } else {
-        Err(ProvisionError::new(format!(
-            "http-01 at {name}:{port} answered {} without the key authorization",
-            answer.status
-        )))
-    }
+    (answer.status == 200 && answer.body.trim_ascii() == authorization.as_bytes()).ok_or_else(
+        || {
+            ProvisionError::new(format!(
+                "http-01 at {name}:{port} answered {} without the key authorization",
+                answer.status
+            ))
+        },
+    )
 }
 
 /// dns-01: a TXT record at the name's challenge record must hold the
@@ -54,14 +54,12 @@ pub fn http01(name: &str, port: u16, token: &str, authorization: &str) -> Result
 /// # Errors
 ///
 /// Where the lookup fails, or no record holds it.
-pub fn dns01(lookup: &dyn DnsLookup, name: &str, authorization: &str) -> Result<()> {
+pub(crate) fn dns01(lookup: &dyn DnsLookup, name: &str, authorization: &str) -> Result<()> {
     let record = record_name(name);
     let wanted = record_value(authorization);
-    if lookup.txt(&record)?.contains(&wanted) {
-        Ok(())
-    } else {
-        Err(ProvisionError::new(format!(
+    lookup.txt(&record)?.contains(&wanted).ok_or_else(|| {
+        ProvisionError::new(format!(
             "dns-01 found no TXT record at {record} holding the key authorization"
-        )))
-    }
+        ))
+    })
 }

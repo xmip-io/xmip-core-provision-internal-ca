@@ -121,12 +121,11 @@ fn a_client_on_the_premises_renews_by_renewal_information_and_revokes_into_the_l
     );
     assert!(listed.names(&leaf.serial).is_none());
 
-    // The server stops and starts again: the account is the one kept.
-    drop(serving);
-    let (ca, serving, publishing) = {
-        drop(publishing);
-        premises(&place.0, port, publish)
-    };
+    // The server stops and starts again, its publication on the same port:
+    // the account is the one kept.
+    serving.stop().expect("the server should stop");
+    publishing.stop().expect("the publication should stop");
+    let (ca, serving, publishing) = premises(&place.0, port, publish);
     let again = account(
         &ca,
         &place.0,

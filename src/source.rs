@@ -233,7 +233,7 @@ impl Source for InternalCa {
             order.names,
             order.purpose,
             now,
-            now + self.lifetime,
+            now.saturating_add(self.lifetime),
         )?;
         Provisioned::new(chain, key.pem(), Some(authority.anchor().to_string()))
     }

@@ -31,8 +31,8 @@ fn lego() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// lego run with `arguments` after its common ones; its output, and
-/// whether it succeeded.
+/// lego run with `arguments` after its common ones: its output, a run
+/// that fails failing the test with it.
 fn run(lego: &Path, data: &Path, anchor: &Path, directory: &str, arguments: &[&str]) -> String {
     let output = Command::new(lego)
         .args(arguments)

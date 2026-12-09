@@ -64,8 +64,10 @@ impl DnsLookup for Resolver {
         let length = socket
             .recv(&mut answer)
             .map_err(|failure| said(format!("no answer: {failure}")))?;
-        read_answer(&answer[..length], identifier, &question)
-            .map_err(|failure| said(failure.message))
+        let (read, _) = answer
+            .split_at_checked(length)
+            .ok_or_else(|| said(format!("an answer of {length} bytes, past {LARGEST}")))?;
+        read_answer(read, identifier, &question).map_err(|failure| said(failure.message))
     }
 }
 
@@ -73,7 +75,7 @@ impl DnsLookup for Resolver {
 fn question(name: &str) -> Result<Vec<u8>> {
     // A length before each label where the dots were, one before the first,
     // the root's zero, the type and the class.
-    let mut written = Vec::with_capacity(name.len() + 6);
+    let mut written = Vec::with_capacity(name.len().saturating_add(6));
     for label in name.trim_end_matches('.').split('.') {
         let length = u8::try_from(label.len())
             .ok()

@@ -20,7 +20,8 @@ use tls::bounded::{Exchange, handshaken_by};
 use crate::Authority;
 use crate::books::{Books, Policy};
 
-/// The authority's ACME server, answering until dropped.
+/// The authority's ACME server, answering until stopped
+/// ([`Serving::stop`]) or dropped.
 #[derive(Debug)]
 pub struct Serving {
     directory: String,
@@ -52,7 +53,7 @@ impl Serving {
             names,
             Purpose::Receive,
             now,
-            now + policy.lifetime,
+            now.saturating_add(policy.lifetime),
         )?;
         let config = tls::server_config(chain.as_bytes(), key.pem().as_bytes())
             .map(Arc::new)
@@ -95,6 +96,16 @@ impl Serving {
     #[must_use]
     pub const fn address(&self) -> SocketAddr {
         self.listening.address()
+    }
+
+    /// Stop serving, every connection in progress ended and joined
+    /// (`acme::Listening::stop`).
+    ///
+    /// # Errors
+    ///
+    /// Where a thread serving the authority panicked.
+    pub fn stop(self) -> Result<()> {
+        self.listening.stop()
     }
 }
 
@@ -152,7 +163,8 @@ pub(crate) fn published(authority: &Authority, path: &str) -> Option<Response> {
     Some(Response::new(200).header("Content-Type", kind).body(&body))
 }
 
-/// The authority's plain-HTTP publication, answering until dropped: what
+/// The authority's plain-HTTP publication, answering until stopped
+/// ([`Publishing::stop`]) or dropped: what
 /// [`published`] answers and nothing else, for a verifier that fetches a
 /// revocation list before it trusts any TLS (RFC 5280 section 4.2.1.13).
 #[derive(Debug)]
@@ -194,5 +206,15 @@ impl Publishing {
     #[must_use]
     pub const fn address(&self) -> SocketAddr {
         self.listening.address()
+    }
+
+    /// Stop publishing, every connection in progress ended and joined
+    /// (`acme::Listening::stop`).
+    ///
+    /// # Errors
+    ///
+    /// Where a thread publishing the authority panicked.
+    pub fn stop(self) -> Result<()> {
+        self.listening.stop()
     }
 }
