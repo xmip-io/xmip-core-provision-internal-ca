@@ -2,8 +2,6 @@
 //! node's configuration would give them, and a DNS zone in memory that a
 //! provider's writer and the authority's lookup both reach.
 
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -28,16 +26,18 @@ pub fn loopback(port: u16) -> String {
     use std::net::ToSocketAddrs;
     let mut first = ("localhost", port)
         .to_socket_addrs()
-        .expect("localhost resolves")
+        .expect("localhost should resolve")
         .next()
-        .expect("to an address");
+        .expect("localhost should resolve to an address");
     first.set_port(port);
     first.to_string()
 }
 
 /// A port on [`loopback`] no one holds (`net::fixture::unheld_on`).
 pub fn free_port() -> u16 {
-    let first: std::net::SocketAddr = loopback(0).parse().expect("an address");
+    let first: std::net::SocketAddr = loopback(0)
+        .parse()
+        .expect("the loopback should be an address");
     net::fixture::unheld_on(first.ip()).port()
 }
 
@@ -61,7 +61,12 @@ pub struct Zone(Mutex<HashMap<String, Vec<String>>>);
 
 impl Zone {
     pub fn count(&self) -> usize {
-        self.0.lock().expect("zone").values().map(Vec::len).sum()
+        self.0
+            .lock()
+            .expect("the zone should not be poisoned")
+            .values()
+            .map(Vec::len)
+            .sum()
     }
 }
 

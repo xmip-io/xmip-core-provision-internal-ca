@@ -19,6 +19,7 @@
 //! for them and never uses one does not grow the server.
 
 use std::collections::HashSet;
+use std::fmt::NumBuffer;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use xcore::lock::Locked;
@@ -47,6 +48,18 @@ pub struct Policy {
     /// The DNS lookup dns-01 is validated by; without one, http-01 alone is
     /// offered.
     pub dns: Option<Arc<dyn DnsLookup>>,
+}
+
+/// What it issues by: the DNS lookup has no words of its own.
+impl std::fmt::Debug for Policy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Policy")
+            .field("lifetime", &self.lifetime)
+            .field("challenge_port", &self.challenge_port)
+            .field("nodes", &self.nodes)
+            .field("dns", &self.dns.is_some())
+            .finish()
+    }
 }
 
 /// One order an account placed.
@@ -108,6 +121,19 @@ pub struct Books {
     /// held in memory.
     kept: Option<PathBuf>,
     state: Mutex<State>,
+}
+
+/// Where it is reached, its authority, its policy and where it keeps its
+/// books: what it holds now is its own.
+impl std::fmt::Debug for Books {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Books")
+            .field("base", &self.base)
+            .field("authority", &self.authority)
+            .field("policy", &self.policy)
+            .field("kept", &self.kept)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A request signed and verified: the account that sent it and what it said.
@@ -173,12 +199,13 @@ impl Books {
             (_, path) => Err(Problem::new(404, "malformed", format!("nothing at {path}"))),
         };
         let nonce = codec::base64::encode_url_unpadded(&codec::random::array::<16>());
-        self.state().nonces.give(nonce.clone(), provision::now());
-        answer
+        let response = answer
             .unwrap_or_else(|problem| problem.response())
             .header("Replay-Nonce", &nonce)
             .header("Cache-Control", "no-store")
-            .header("Link", &format!("<{}>;rel=\"index\"", self.directory()))
+            .header("Link", &format!("<{}/directory>;rel=\"index\"", self.base));
+        self.state().nonces.give(nonce, provision::now());
+        response
     }
 
     /// The directory object (RFC 8555 section 7.1.1), `renewalInfo` its
@@ -204,11 +231,10 @@ impl Books {
                 "a nonce this server did not give",
             ));
         }
-        if signed.url != self.url(path) {
+        if signed.url.strip_prefix(self.base.as_str()) != Some(path) {
             return Err(Problem::unauthorized(format!(
-                "signed for {} and sent to {}",
-                signed.url,
-                self.url(path)
+                "signed for {} and sent to {}{path}",
+                signed.url, self.base
             )));
         }
         if path == "/new-account" {
@@ -226,7 +252,8 @@ impl Books {
             Signer::Account(account_url) => account_url,
         };
         let account = account_url
-            .strip_prefix(&self.url("/account/"))
+            .strip_prefix(self.base.as_str())
+            .and_then(|rest| rest.strip_prefix("/account/"))
             .and_then(|index| index.parse::<usize>().ok())
             .filter(|index| {
                 self.state()
@@ -344,7 +371,7 @@ impl Books {
             .and_then(|()| {
                 secret::private_file::create_readable(
                     &folder.join(serial),
-                    account.to_string().as_bytes(),
+                    account.format_into(&mut NumBuffer::new()).as_bytes(),
                 )
             })
             .map_err(|failure| Problem::new(500, "serverInternal", failure.to_string()))

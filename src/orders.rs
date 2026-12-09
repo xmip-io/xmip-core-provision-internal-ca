@@ -48,7 +48,7 @@ impl Books {
             }
             names.push(value.to_ascii_lowercase());
         }
-        let subject = names.first().map_or("", String::as_str);
+        let subject = names.first().map_or_default(String::as_str);
         if !tls::Name::one_of(subject, &self.policy.nodes) {
             return Err(Problem::new(
                 400,
@@ -81,7 +81,13 @@ impl Books {
             chain: None,
             expires,
         });
-        let body = self.order_json(state.orders.get(index).expect("kept just now"), index);
+        let body = self.order_json(
+            state
+                .orders
+                .get(index)
+                .expect("the order should be there, kept just now"),
+            index,
+        );
         Ok(json_response(201, &body).header("Location", &self.url(&format!("/order/{index}"))))
     }
 
@@ -205,9 +211,9 @@ impl Books {
             .iter()
             .map(|name| name.to_ascii_lowercase())
             .collect();
-        let mut ordered = order.names.clone();
+        let mut ordered: Vec<&str> = order.names.iter().map(String::as_str).collect();
         asked.sort();
-        ordered.sort();
+        ordered.sort_unstable();
         if asked != ordered {
             return Err(Problem::new(
                 400,
@@ -352,9 +358,9 @@ mod tests {
             .iter()
             .find(|(name, _)| name == "Replay-Nonce")
             .map(|(_, value)| value.clone())
-            .expect("a nonce");
+            .expect("the answer should carry a nonce");
         let url = format!("{BASE}{path}");
-        let body = sign(key, signer, &nonce, &url, Some(payload)).expect("signed");
+        let body = sign(key, signer, &nonce, &url, Some(payload)).expect("the request should sign");
         books.answer(&Request::new("POST", path).body(&body))
     }
 
@@ -367,8 +373,8 @@ mod tests {
     /// Storage admitted as a node's.
     #[test]
     fn an_order_whose_subject_is_none_of_the_cluster_s_nodes_is_refused() {
-        let authority =
-            Authority::create("Ordering Root", provision::now(), 86_400).expect("an authority");
+        let authority = Authority::create("Ordering Root", provision::now(), 86_400)
+            .expect("the authority should be created");
         let policy = Policy {
             lifetime: 3_600,
             challenge_port: 80,
@@ -376,8 +382,8 @@ mod tests {
             dns: None,
         };
         let books = Books::new(BASE.to_string(), Arc::new(authority), policy);
-        let key = KeyPair::generate().expect("an account key");
-        let jwk = Key::p256_point(None, key.point()).expect("a JWK");
+        let key = KeyPair::generate().expect("an account key should generate");
+        let jwk = Key::p256_point(None, key.point()).expect("the point should be a JWK");
         let agreed = json!({ "termsOfServiceAgreed": true });
         let opened = posted(&books, &key, &Signer::Key(jwk), "/new-account", &agreed);
         assert_eq!(opened.status, 201, "{}", said(&opened));
@@ -386,7 +392,7 @@ mod tests {
             .iter()
             .find(|(name, _)| name == "Location")
             .map(|(_, value)| value.clone())
-            .expect("the account's URL");
+            .expect("the answer should carry the account's URL");
         let order = |names: &[&str]| {
             let identifiers: Vec<Value> = names
                 .iter()

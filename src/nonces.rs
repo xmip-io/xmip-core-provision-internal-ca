@@ -78,8 +78,8 @@ mod tests {
 
     #[test]
     fn a_hundred_thousand_nonces_asked_for_keep_the_store_bounded() {
-        let authority =
-            Authority::create("Bounded Root", provision::now(), 86_400).expect("an authority");
+        let authority = Authority::create("Bounded Root", provision::now(), 86_400)
+            .expect("the authority should be created");
         let policy = Policy {
             lifetime: 3_600,
             challenge_port: 80,
@@ -100,7 +100,7 @@ mod tests {
                 .iter()
                 .find(|(name, _)| name == "Replay-Nonce")
                 .map(|(_, value)| value.clone())
-                .expect("a nonce");
+                .expect("the answer should carry a nonce");
         }
         assert!(books.state().nonces.len() <= MOST, "bounded");
         assert!(

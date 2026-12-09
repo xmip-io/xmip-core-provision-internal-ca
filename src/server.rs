@@ -7,6 +7,7 @@
 //! connections answered side by side, each within one deadline in all, its
 //! handshake, request and answer (`acme::Listening`).
 
+use std::borrow::Cow;
 use std::io::BufReader;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use crate::Authority;
 use crate::books::{Books, Policy};
 
 /// The authority's ACME server, answering until dropped.
+#[derive(Debug)]
 pub struct Serving {
     directory: String,
     listening: Listening,
@@ -113,7 +115,15 @@ fn answer(connection: &Connection, config: &Arc<tls::ServerConfig>, books: &Book
     let Ok(Some(request)) = read_request_or_refuse(&mut BufReader::new(&mut exchange)) else {
         return;
     };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "an answer that fails is what the asking node sees; it asks again"
+    )]
     let _ = write_response(&mut exchange, &books.answer(&request));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the answer is written; a close that fails ends the connection all the same"
+    )]
     let _ = exchange.close();
 }
 
@@ -130,12 +140,12 @@ pub(crate) fn published(authority: &Authority, path: &str) -> Option<Response> {
     let (kind, body) = match path {
         provision::CRL_PATH => (
             "application/pkix-crl",
-            authority.issuer().revocation_list(provision::now()).ok()?,
+            Cow::Owned(authority.issuer().revocation_list(provision::now()).ok()?),
         ),
-        provision::AUTHORITY_PATH => ("application/pkix-cert", anchor()?),
+        provision::AUTHORITY_PATH => ("application/pkix-cert", Cow::Owned(anchor()?)),
         "/authority.pem" => (
             "application/x-pem-file",
-            authority.anchor().as_bytes().to_vec(),
+            Cow::Borrowed(authority.anchor().as_bytes()),
         ),
         _ => return None,
     };
@@ -145,6 +155,7 @@ pub(crate) fn published(authority: &Authority, path: &str) -> Option<Response> {
 /// The authority's plain-HTTP publication, answering until dropped: what
 /// [`published`] answers and nothing else, for a verifier that fetches a
 /// revocation list before it trusts any TLS (RFC 5280 section 4.2.1.13).
+#[derive(Debug)]
 pub struct Publishing {
     listening: Listening,
 }
@@ -169,6 +180,10 @@ impl Publishing {
                     .then(|| published(&authority, &request.path))
                     .flatten()
                     .unwrap_or_else(|| Response::new(404));
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "an answer that fails is what the verifier sees; it fetches again"
+                )]
                 let _ = write_response(reading.get_mut(), &answer);
             },
         )?;

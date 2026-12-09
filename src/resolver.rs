@@ -71,7 +71,9 @@ impl DnsLookup for Resolver {
 
 /// The question for `name`'s TXT records, as the wire writes it.
 fn question(name: &str) -> Result<Vec<u8>> {
-    let mut written = Vec::new();
+    // A length before each label where the dots were, one before the first,
+    // the root's zero, the type and the class.
+    let mut written = Vec::with_capacity(name.len() + 6);
     for label in name.trim_end_matches('.').split('.') {
         let length = u8::try_from(label.len())
             .ok()
@@ -88,27 +90,39 @@ fn question(name: &str) -> Result<Vec<u8>> {
 
 /// A query: the header, recursion desired, and one question.
 fn query(identifier: u16, question: &[u8]) -> Vec<u8> {
-    let mut written = identifier.to_be_bytes().to_vec();
-    written.extend_from_slice(&[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0]);
-    written.extend_from_slice(question);
-    written
+    [
+        &identifier.to_be_bytes()[..],
+        &[0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0],
+        question,
+    ]
+    .concat()
 }
 
 /// Every TXT value an answer holds, each record's strings joined.
 fn read_answer(answer: &[u8], identifier: u16, question: &[u8]) -> Result<Vec<String>> {
     let short = || ProvisionError::new("the answer ends early");
-    let header = answer.get(..12).ok_or_else(short)?;
-    if u16::from_be_bytes([header[0], header[1]]) != identifier
-        || answer.get(12..12 + question.len()) != Some(question)
-    {
-        return Err(ProvisionError::new("the answer is to another question"));
-    }
-    if header[2] & 0x02 != 0 {
+    let (header, rest) = answer.split_first_chunk::<12>().ok_or_else(short)?;
+    let [
+        id_high,
+        id_low,
+        flags,
+        code,
+        _,
+        _,
+        count_high,
+        count_low,
+        ..,
+    ] = *header;
+    let mut rest = rest
+        .strip_prefix(question)
+        .filter(|_| u16::from_be_bytes([id_high, id_low]) == identifier)
+        .ok_or_else(|| ProvisionError::new("the answer is to another question"))?;
+    if flags & 0x02 != 0 {
         return Err(ProvisionError::new(
             "the answer was cut short and TCP is not asked",
         ));
     }
-    match header[3] & 0x0f {
+    match code & 0x0f {
         0 | 3 => {}
         code => {
             return Err(ProvisionError::new(format!(
@@ -116,42 +130,54 @@ fn read_answer(answer: &[u8], identifier: u16, question: &[u8]) -> Result<Vec<St
             )));
         }
     }
-    let count = u16::from_be_bytes([header[6], header[7]]);
-    let mut at = 12 + question.len();
     let mut values = Vec::new();
-    for _ in 0..count {
-        at = skip_name(answer, at).ok_or_else(short)?;
-        let fixed = answer.get(at..at + 10).ok_or_else(short)?;
-        let kind = u16::from_be_bytes([fixed[0], fixed[1]]);
-        let length = usize::from(u16::from_be_bytes([fixed[8], fixed[9]]));
-        let data = answer.get(at + 10..at + 10 + length).ok_or_else(short)?;
-        at += 10 + length;
-        if kind == TXT {
+    for _ in 0..u16::from_be_bytes([count_high, count_low]) {
+        let (fixed, after) = skip_name(rest)
+            .and_then(|after| after.split_first_chunk::<10>())
+            .ok_or_else(short)?;
+        let [
+            kind_high,
+            kind_low,
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+            length_high,
+            length_low,
+        ] = *fixed;
+        let (data, after) = after
+            .split_at_checked(usize::from(u16::from_be_bytes([length_high, length_low])))
+            .ok_or_else(short)?;
+        rest = after;
+        if u16::from_be_bytes([kind_high, kind_low]) == TXT {
             values.push(strings(data).ok_or_else(short)?);
         }
     }
     Ok(values)
 }
 
-/// Where the name at `at` ends: its labels, or a pointer to another.
-fn skip_name(answer: &[u8], mut at: usize) -> Option<usize> {
+/// What follows the name `rest` begins with: its labels, or a pointer to
+/// another.
+fn skip_name(mut rest: &[u8]) -> Option<&[u8]> {
     loop {
-        let length = *answer.get(at)?;
+        let (&length, after) = rest.split_first()?;
         match length {
-            0 => return Some(at + 1),
-            _ if length & 0xc0 == 0xc0 => return Some(at + 2),
-            _ => at += 1 + usize::from(length),
+            0 => return Some(after),
+            _ if length & 0xc0 == 0xc0 => return after.get(1..),
+            _ => rest = after.get(usize::from(length)..)?,
         }
     }
 }
 
 /// A TXT record's character strings, joined.
 fn strings(mut data: &[u8]) -> Option<String> {
-    let mut joined = Vec::new();
+    let mut joined = Vec::with_capacity(data.len());
     while let Some((&length, rest)) = data.split_first() {
-        let length = usize::from(length);
-        joined.extend_from_slice(rest.get(..length)?);
-        data = &rest[length..];
+        let (string, after) = rest.split_at_checked(usize::from(length))?;
+        joined.extend_from_slice(string);
+        data = after;
     }
     Some(String::from_utf8_lossy_owned(joined))
 }
@@ -162,26 +188,33 @@ mod tests {
 
     /// A DNS server on loopback answering one question with `values`.
     fn serving(values: &'static [&'static str]) -> String {
-        let socket = UdpSocket::bind("127.0.0.1:0").expect("bound");
-        let address = socket.local_addr().expect("address").to_string();
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("a port should bind");
+        let address = socket
+            .local_addr()
+            .expect("the address should read")
+            .to_string();
         std::thread::spawn(move || {
             let mut asked = [0u8; LARGEST];
-            let (length, from) = socket.recv_from(&mut asked).expect("asked");
+            let (length, from) = socket
+                .recv_from(&mut asked)
+                .expect("a question should come");
             let mut answer = asked[..length].to_vec();
             answer[2] = 0x81;
             answer[3] = 0x80;
-            answer[7] = u8::try_from(values.len()).expect("few");
+            answer[7] = u8::try_from(values.len()).expect("the values should be few");
             for value in values {
                 answer.extend_from_slice(&[0xc0, 12]);
                 answer.extend_from_slice(&TXT.to_be_bytes());
                 answer.extend_from_slice(&INTERNET.to_be_bytes());
                 answer.extend_from_slice(&[0, 0, 0, 60]);
-                let length = u16::try_from(value.len() + 1).expect("short");
+                let length = u16::try_from(value.len() + 1).expect("the value should be short");
                 answer.extend_from_slice(&length.to_be_bytes());
-                answer.push(u8::try_from(value.len()).expect("short"));
+                answer.push(u8::try_from(value.len()).expect("the value should be short"));
                 answer.extend_from_slice(value.as_bytes());
             }
-            socket.send_to(&answer, from).expect("answered");
+            socket
+                .send_to(&answer, from)
+                .expect("the answer should send");
         });
         address
     }
@@ -191,7 +224,7 @@ mod tests {
         let server = serving(&["first", "second"]);
         let values = Resolver::new(&server)
             .txt("_acme-challenge.r1.example")
-            .expect("answered");
+            .expect("the resolver should answer");
         assert_eq!(values, ["first", "second"]);
         assert!(question("bad..name").is_err());
         assert_eq!(strings(&[2, b'a', b'b', 1, b'c']).as_deref(), Some("abc"));
