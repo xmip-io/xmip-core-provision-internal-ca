@@ -17,7 +17,7 @@ use std::process::Command;
 
 use provision::crl::Reason;
 use tls::certificate::Certificate;
-use xcore::settings::Given;
+use xcore::settings::{Given, given};
 use xmip_core_provision_internal_ca::{self as internal_ca, InternalCa};
 
 use crate::support::{Place, free_port, loopback};
@@ -70,14 +70,13 @@ fn lego_obtains_renews_by_renewal_information_and_revokes_against_the_authority(
     };
     let (place, data) = (Place::new(), Place::new());
     let port = free_port();
-    let text = |key: &str, value: &str| (key.to_string(), Given::Text(value.to_string()));
     let read = provision::read(
         "node",
         &[
-            text("source", internal_ca::TECHNOLOGY),
-            text("names", HOST),
-            text("lifetime", "2160h"),
-            text("authority_lifetime", "87600h"),
+            given("source", internal_ca::TECHNOLOGY),
+            given("names", HOST),
+            given("lifetime", "2160h"),
+            given("authority_lifetime", "87600h"),
             (
                 "challenge_port".to_string(),
                 Given::Integer(i64::from(port)),

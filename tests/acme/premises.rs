@@ -13,7 +13,7 @@ use acme::{Challenge, Channel, Client};
 use provision::KeyPair;
 use provision::crl::{self, Reason};
 use tls::certificate::Certificate;
-use xcore::settings::Given;
+use xcore::settings::{Given, given};
 use xmip_core_provision_internal_ca::{self as internal_ca, InternalCa, Publishing, Serving};
 
 use crate::support::{Place, free_port, loopback};
@@ -22,17 +22,16 @@ const HOST: &str = "localhost";
 
 /// The authority kept in `place`, serving ACME and publishing on loopback.
 fn premises(place: &Path, port: u16, publish: u16) -> (InternalCa, Serving, Publishing) {
-    let text = |key: &str, value: &str| (key.to_string(), Given::Text(value.to_string()));
     let published = format!("http://{}", loopback(publish));
     let read = provision::read(
         "node",
         &[
-            text("source", internal_ca::TECHNOLOGY),
-            text("names", HOST),
-            text("lifetime", "2160h"),
-            text("authority_lifetime", "87600h"),
-            text("publish", &loopback(publish)),
-            text("published_at", &published),
+            given("source", internal_ca::TECHNOLOGY),
+            given("names", HOST),
+            given("lifetime", "2160h"),
+            given("authority_lifetime", "87600h"),
+            given("publish", loopback(publish)),
+            given("published_at", published),
             (
                 "challenge_port".to_string(),
                 Given::Integer(i64::from(port)),

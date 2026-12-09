@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use acme::DnsWriter;
 use file::temporary::Folder;
 use provision::{Configured, ProvisionError};
-use xcore::settings::{Given, Settings};
+use xcore::settings::{Settings, given};
 use xmip_core_provision_internal_ca::DnsLookup;
 
 /// A fresh folder of its own, removed on drop.
@@ -41,18 +41,18 @@ pub fn free_port() -> u16 {
     net::fixture::unheld_on(first.ip()).port()
 }
 
-/// `[provision.<purpose>]` as the given keys and values, read against
-/// `sources`.
+/// `[provision.<purpose>]` as `written`, each key and its text, read
+/// against `sources`.
 pub fn configured(
     purpose: &str,
-    given: &[(&str, &str)],
+    written: &[(&str, &str)],
     sources: &[&'static Settings],
 ) -> Result<Configured, xcore::settings::Refused> {
-    let given: Vec<(String, Given)> = given
+    let settings: Vec<_> = written
         .iter()
-        .map(|(key, value)| ((*key).to_string(), Given::Text((*value).to_string())))
+        .map(|&(key, value)| given(key, value))
         .collect();
-    provision::read(purpose, &given, sources)
+    provision::read(purpose, &settings, sources)
 }
 
 /// A zone held in memory: TXT records by name.

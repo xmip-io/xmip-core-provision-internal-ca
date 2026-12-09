@@ -250,6 +250,6 @@ mod tests {
 
     #[test]
     fn the_declaration_is_sound() {
-        assert!(SETTINGS.problems().is_empty(), "{:?}", SETTINGS.problems());
+        SETTINGS.assert_sound();
     }
 }

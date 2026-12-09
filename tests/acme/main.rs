@@ -15,6 +15,7 @@ use acme::{Acme, DnsWriter, Listening};
 use internal_ca::{DnsLookup, InternalCa, Serving};
 use provision::{Provisioned, Provisioner, Purpose, Source};
 use support::{Place, configured, free_port, loopback, zone};
+use xcore::settings::given;
 use xmip_core_provision_internal_ca as internal_ca;
 
 /// The name every certificate here is for: the loopback host, which the
@@ -27,10 +28,10 @@ fn authority(place: &Path, dns: Option<Arc<dyn DnsLookup>>, port: u16) -> (Inter
     let read = provision::read(
         "node",
         &[
-            text("source", internal_ca::TECHNOLOGY),
-            text("names", HOST),
-            text("lifetime", "24h"),
-            text("authority_lifetime", "720h"),
+            given("source", internal_ca::TECHNOLOGY),
+            given("names", HOST),
+            given("lifetime", "24h"),
+            given("authority_lifetime", "720h"),
             (
                 "challenge_port".to_string(),
                 xcore::settings::Given::Integer(i64::from(port)),
@@ -45,13 +46,6 @@ fn authority(place: &Path, dns: Option<Arc<dyn DnsLookup>>, port: u16) -> (Inter
         .serve(place, &loopback(0), &names, &names, dns)
         .expect("the authority serves ACME");
     (ca, serving)
-}
-
-fn text(key: &str, value: &str) -> (String, xcore::settings::Given) {
-    (
-        key.to_string(),
-        xcore::settings::Given::Text(value.to_string()),
-    )
 }
 
 /// A node's ACME source pointed at `serving`, its anchor written beside it.
@@ -242,10 +236,10 @@ fn a_persons_request_signed_by_the_authority_is_presented_on_mutual_tls_to_its_n
     let read = provision::read(
         "node",
         &[
-            text("source", internal_ca::TECHNOLOGY),
-            text("names", HOST),
-            text("lifetime", "24h"),
-            text("authority_lifetime", "720h"),
+            given("source", internal_ca::TECHNOLOGY),
+            given("names", HOST),
+            given("lifetime", "24h"),
+            given("authority_lifetime", "720h"),
         ],
         &[internal_ca::SETTINGS],
     )
