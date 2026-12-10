@@ -31,6 +31,7 @@
 //!
 //! **Offline.** Nothing here reaches beyond the cluster (ADR-0045).
 
+mod accounts;
 mod authority;
 mod books;
 mod expiring;

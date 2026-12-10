@@ -8,19 +8,14 @@
 //! `newAccount` and on a `revokeCert` signed by the certificate's own key,
 //! the account's URL after.
 //!
-//! Accounts outlive the server: each is kept in the authority's folder,
-//! `acme/accounts/<n>.json`, so a client on the premises — Xmip's own or a
-//! third party's — keeps its account across a restart of the node that
-//! serves; and each certificate an account was issued is noted beside it,
-//! `acme/ordered/<serial>`, so the account may revoke it after one.
-//! Orders and authorizations live until they expire, or as long as the
+//! Accounts outlive the server (`crate::accounts`). Orders and
+//! authorizations live until they expire, or as long as the
 //! server where it stops first: a client orders again. Nonces live ten
 //! minutes, and only the newest are kept (`nonces`), so a client that asks
 //! for them and never uses one does not grow the server.
 
 use std::collections::HashSet;
-use std::fmt::NumBuffer;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use xcore::lock::Locked;
 
@@ -30,6 +25,7 @@ use net::http::{Request, Response};
 use serde_json::{Value, json};
 
 use crate::Authority;
+use crate::accounts::{ACCOUNTS, read_accounts};
 use crate::expiring::{Expires, Expiring};
 use crate::nonces::Nonces;
 use crate::problem::Problem;
@@ -119,7 +115,7 @@ pub(crate) struct Books {
     pub(crate) policy: Policy,
     /// Where accounts and who ordered what are kept; none for an authority
     /// held in memory.
-    kept: Option<PathBuf>,
+    pub(crate) kept: Option<PathBuf>,
     state: Mutex<State>,
 }
 
@@ -142,10 +138,6 @@ pub(crate) struct Asked {
     pub(crate) payload: Value,
 }
 
-/// The folder accounts are kept in, beneath the ACME service's.
-const ACCOUNTS: &str = "accounts";
-/// The folder the account each certificate was ordered by is noted in.
-const ORDERED: &str = "ordered";
 /// Where renewal information is asked for, the certificate's identifier
 /// after it (RFC 9773 section 4).
 const RENEWAL_INFO: &str = "/renewal-info/";
@@ -348,67 +340,6 @@ impl Books {
             .map(|(index, _)| self.url(&format!("/order/{index}")))
             .collect()
     }
-
-    /// Keep the account `index`, its key, so it outlives the server.
-    fn keep_account(&self, index: usize, key: &Key) -> Result<(), Problem> {
-        let Some(folder) = &self.kept else {
-            return Ok(());
-        };
-        let jwk = key.json().ok_or_else(|| {
-            Problem::new(
-                500,
-                "serverInternal",
-                "an account key that is not a P-256 key",
-            )
-        })?;
-        let folder = folder.join(ACCOUNTS);
-        let path = folder.join(format!("{index}.json"));
-        secret::private_file::directory(&folder)
-            .and_then(|()| secret::private_file::create_readable(&path, jwk.to_string().as_bytes()))
-            .map_err(|failure| Problem::new(500, "serverInternal", failure.to_string()))
-    }
-
-    /// Note that `account` was issued the certificate `serial`.
-    pub(crate) fn note_ordered(&self, serial: &str, account: usize) -> Result<(), Problem> {
-        let Some(folder) = &self.kept else {
-            return Ok(());
-        };
-        let folder = folder.join(ORDERED);
-        secret::private_file::directory(&folder)
-            .and_then(|()| {
-                secret::private_file::create_readable(
-                    &folder.join(serial),
-                    account.format_into(&mut NumBuffer::new()).as_bytes(),
-                )
-            })
-            .map_err(|failure| Problem::new(500, "serverInternal", failure.to_string()))
-    }
-
-    /// The account the certificate `serial` was ordered by, where one was.
-    pub(crate) fn ordered_by(&self, serial: &str) -> Option<usize> {
-        let folder = self.kept.as_ref()?.join(ORDERED);
-        std::fs::read_to_string(folder.join(serial))
-            .ok()
-            .and_then(|text| text.trim().parse().ok())
-    }
-}
-
-/// Every account kept in `folder`, in the order they were opened; one that
-/// does not read leaves its place empty of any key.
-fn read_accounts(folder: &Path) -> Vec<Key> {
-    let mut accounts = Vec::new();
-    for index in 0.. {
-        let Ok(text) = std::fs::read_to_string(folder.join(format!("{index}.json"))) else {
-            break;
-        };
-        match serde_json::from_str(&text).map(|value: Value| Key::read(&value)) {
-            Ok(Ok(Some(key))) if key.algorithm() == jose::jws::Algorithm::Es256 => {
-                accounts.push(key);
-            }
-            _ => break,
-        }
-    }
-    accounts
 }
 
 /// `value` as a JSON answer with `status`.
