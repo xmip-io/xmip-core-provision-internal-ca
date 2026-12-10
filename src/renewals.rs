@@ -5,6 +5,8 @@
 //! (ADR-0034, amendment 2026-10-22), so a revocation by ACME and one by an
 //! operator are the same revocation, listed at once.
 
+use std::fmt::NumBuffer;
+
 use acme::signed::Signed;
 use jose::jwk::Key;
 use net::http::Response;
@@ -29,7 +31,7 @@ impl Books {
         let (authority, serial) =
             renewal::halves(identifier).map_err(|refused| Problem::malformed(refused.message))?;
         let own = Certificate::first(self.authority.anchor())?;
-        let ours = provision::key_identifier(&own.public_key_info)? == authority;
+        let ours = authority == provision::key_identifier(&own.public_key_info)?;
         let register = self.authority.issuer().register();
         let found = register
             .filter(|_| ours)
@@ -37,15 +39,17 @@ impl Books {
             .ok_or_else(|| Problem::new(404, "malformed", "this authority issued no such"))?;
         let (start, end) = match &found.revoked {
             Some(_) => {
+                // Two hours ago to one: a window already passed.
                 let now = provision::now();
-                (now - 2 * 3_600, now - 3_600)
+                (now.saturating_sub(7_200), now.saturating_sub(3_600))
             }
             None => window(found.not_before, found.not_after),
         };
         let body = json!({
             "suggestedWindow": { "start": rfc3339(start), "end": rfc3339(end) },
         });
-        Ok(json_response(200, &body).header("Retry-After", &ASK_AGAIN.to_string()))
+        Ok(json_response(200, &body)
+            .header("Retry-After", ASK_AGAIN.format_into(&mut NumBuffer::new())))
     }
 
     /// A new order's `replaces` (RFC 9773 section 5): a certificate this
@@ -176,11 +180,12 @@ mod tests {
             .iter()
             .find(|(name, _)| name == "Replay-Nonce")
             .map(|(_, value)| value.clone())
-            .expect("a nonce");
-        let jwk = Key::p256_point(None, key.point()).expect("a JWK");
+            .expect("the answer should carry a nonce");
+        let jwk = Key::p256_point(None, key.point()).expect("the point should be a JWK");
         let payload = json!({ "certificate": codec::base64::encode_url_unpadded(der) });
         let url = format!("{BASE}/revoke-cert");
-        let body = sign(key, &Signer::Key(jwk), &nonce, &url, Some(&payload)).expect("signed");
+        let body = sign(key, &Signer::Key(jwk), &nonce, &url, Some(&payload))
+            .expect("the request should sign");
         books.answer(&Request::new("POST", "/revoke-cert").body(&body))
     }
 
@@ -192,7 +197,7 @@ mod tests {
         let at = der
             .windows(from.len())
             .position(|window| window == from)
-            .expect("the key in the certificate");
+            .expect("the certificate should hold the key");
         let mut forged = der.to_vec();
         forged[at..at + to.len()].copy_from_slice(to);
         forged
@@ -203,8 +208,9 @@ mod tests {
     fn a_certificate_under_a_serial_this_authority_signed_is_revoked_only_as_it_was_signed() {
         let place = file::temporary::Folder::new("internal-ca-revoke");
         let now = provision::now();
-        let authority = Authority::kept(&place, "Revoking Root", now, 86_400).expect("kept");
-        let node = KeyPair::generate().expect("the node's key");
+        let authority = Authority::kept(&place, "Revoking Root", now, 86_400)
+            .expect("the authority should be kept");
+        let node = KeyPair::generate().expect("the node's key should generate");
         let names = ["node-1.example".to_string()];
         let chain = authority
             .issue(
@@ -214,11 +220,13 @@ mod tests {
                 now,
                 now + 3_600,
             )
-            .expect("issued");
+            .expect("the certificate should issue");
         let der = codec::pem::decode("CERTIFICATE", &chain)
-            .expect("PEM")
+            .expect("the chain should be PEM")
             .remove(0);
-        let serial = Certificate::read(&der).expect("read").serial_hex();
+        let serial = Certificate::read(&der)
+            .expect("the certificate should read")
+            .serial_hex();
         let policy = Policy {
             lifetime: 3_600,
             challenge_port: 80,
@@ -227,14 +235,24 @@ mod tests {
         };
         let books = Books::new(BASE.to_string(), Arc::new(authority), policy);
         let revoked_now = || {
-            let register = books.authority.issuer().register().expect("a register");
-            register.find(&serial).expect("kept").revoked.is_some()
+            let register = books
+                .authority
+                .issuer()
+                .register()
+                .expect("the authority should keep a register");
+            register
+                .find(&serial)
+                .expect("the certificate should be in the register")
+                .revoked
+                .is_some()
         };
 
-        let thief = KeyPair::generate().expect("a key of its own");
+        let thief = KeyPair::generate().expect("the thief's key should generate");
         let forged = swapped(&der, &node.public_key_info(), &thief.public_key_info());
         assert_eq!(
-            Certificate::read(&forged).expect("reads").serial_hex(),
+            Certificate::read(&forged)
+                .expect("the forged certificate should read")
+                .serial_hex(),
             serial
         );
         let refused = revoke(&books, &thief, &forged);

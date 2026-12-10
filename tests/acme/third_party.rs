@@ -31,8 +31,8 @@ fn lego() -> Option<PathBuf> {
         .filter(|path| path.is_file())
 }
 
-/// lego run with `arguments` after its common ones; its output, and
-/// whether it succeeded.
+/// lego run with `arguments` after its common ones: its output, a run
+/// that fails failing the test with it.
 fn run(lego: &Path, data: &Path, anchor: &Path, directory: &str, arguments: &[&str]) -> String {
     let output = Command::new(lego)
         .args(arguments)
@@ -41,7 +41,7 @@ fn run(lego: &Path, data: &Path, anchor: &Path, directory: &str, arguments: &[&s
         .env("LEGO_CA_CERTIFICATES", anchor)
         .env("LEGO_LOG_FORMAT", "text")
         .output()
-        .expect("lego runs");
+        .expect("lego should run");
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -59,7 +59,7 @@ fn held(data: &Path) -> Certificate {
     let path = data.join("certificates").join(format!("{HOST}.crt"));
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|failure| panic!("{}: {failure}", path.display()));
-    Certificate::first(&text).expect("a certificate")
+    Certificate::first(&text).expect("the text should hold a certificate")
 }
 
 #[test]
@@ -84,15 +84,17 @@ fn lego_obtains_renews_by_renewal_information_and_revokes_against_the_authority(
         ],
         &[internal_ca::SETTINGS],
     )
-    .expect("settings");
+    .expect("the settings should read");
     let ca = InternalCa::configured(&read.settings);
     let names = vec![HOST.to_string()];
     let serving = ca
         .serve(&place.0, &loopback(0), &names, &names, None)
-        .expect("serves");
-    let authority = ca.authority(&place.0, &names).expect("kept");
+        .expect("the authority should serve");
+    let authority = ca
+        .authority(&place.0, &names)
+        .expect("the authority should be kept");
     let anchor = place.0.join("anchor.pem");
-    std::fs::write(&anchor, authority.anchor()).expect("the anchor");
+    std::fs::write(&anchor, authority.anchor()).expect("the anchor should write");
     let address = loopback(port);
     let obtain = [
         "run",
@@ -110,7 +112,10 @@ fn lego_obtains_renews_by_renewal_information_and_revokes_against_the_authority(
 
     run(&lego, &data.0, &anchor, directory, &obtain);
     let first = held(&data.0);
-    let register = authority.issuer().register().expect("a register");
+    let register = authority
+        .issuer()
+        .register()
+        .expect("the authority should keep a register");
     assert!(
         register.find(&first.serial_hex()).is_ok(),
         "issued by the authority"
@@ -136,15 +141,23 @@ fn lego_obtains_renews_by_renewal_information_and_revokes_against_the_authority(
             "operator@example.org",
         ],
     );
-    let revoked = register.find(&first.serial_hex()).expect("found");
-    assert_eq!(revoked.revoked.expect("revoked").reason, Reason::Superseded);
+    let revoked = register
+        .find(&first.serial_hex())
+        .expect("the first certificate should be found");
+    assert_eq!(
+        revoked
+            .revoked
+            .expect("the certificate should be revoked")
+            .reason,
+        Reason::Superseded
+    );
     let listed = provision::crl::read(
         &authority
             .issuer()
             .revocation_list(provision::now())
-            .expect("a list"),
+            .expect("the revocation list should be made"),
     )
-    .expect("read");
+    .expect("the revocation list should read");
     assert!(listed.names(&first.serial).is_some());
 
     let said = run(&lego, &data.0, &anchor, directory, &obtain);

@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use provision::{KeyPair, NAMES, Order, Provisioned, Result, Source};
 use xcore::settings::{Applies, Fixed, Kind, Presence, Read, Setting, Settings};
-use zeroize::Zeroizing;
 
 use crate::books::Policy;
 use crate::server::{Publishing, Serving};
@@ -95,6 +94,7 @@ pub const SETTINGS: &Settings = &Settings {
 };
 
 /// The cluster's authority, configured.
+#[derive(Debug)]
 pub struct InternalCa {
     lifetime: i64,
     authority_lifetime: i64,
@@ -110,8 +110,7 @@ impl InternalCa {
     /// The authority as `settings`, read through [`SETTINGS`], says.
     #[must_use]
     pub fn configured(settings: &Read) -> Self {
-        let seconds =
-            |name: &str| i64::try_from(settings.duration(name).as_secs()).unwrap_or(i64::MAX / 2);
+        let seconds = |name: &str| provision::lifetime_seconds(settings.duration(name));
         let text = |name: &str| settings.optional_text(name).map(str::to_string);
         Self {
             lifetime: seconds("lifetime"),
@@ -234,13 +233,9 @@ impl Source for InternalCa {
             order.names,
             order.purpose,
             now,
-            now + self.lifetime,
+            now.saturating_add(self.lifetime),
         )?;
-        Provisioned::new(
-            chain,
-            Zeroizing::new(key.pem().to_string()),
-            Some(authority.anchor().to_string()),
-        )
+        Provisioned::new(chain, key.pem(), Some(authority.anchor().to_string()))
     }
 }
 

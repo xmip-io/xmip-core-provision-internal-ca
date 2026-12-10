@@ -19,6 +19,7 @@
 //! for them and never uses one does not grow the server.
 
 use std::collections::HashSet;
+use std::fmt::NumBuffer;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use xcore::lock::Locked;
@@ -47,6 +48,18 @@ pub struct Policy {
     /// The DNS lookup dns-01 is validated by; without one, http-01 alone is
     /// offered.
     pub dns: Option<Arc<dyn DnsLookup>>,
+}
+
+/// What it issues by: the DNS lookup has no words of its own.
+impl std::fmt::Debug for Policy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Policy")
+            .field("lifetime", &self.lifetime)
+            .field("challenge_port", &self.challenge_port)
+            .field("nodes", &self.nodes)
+            .field("dns", &self.dns.is_some())
+            .finish()
+    }
 }
 
 /// One order an account placed.
@@ -100,7 +113,7 @@ impl State {
 }
 
 /// The server's books, and the authority it issues from.
-pub struct Books {
+pub(crate) struct Books {
     pub(crate) base: String,
     pub(crate) authority: Arc<Authority>,
     pub(crate) policy: Policy,
@@ -108,6 +121,19 @@ pub struct Books {
     /// held in memory.
     kept: Option<PathBuf>,
     state: Mutex<State>,
+}
+
+/// Where it is reached, its authority, its policy and where it keeps its
+/// books: what it holds now is its own.
+impl std::fmt::Debug for Books {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Books")
+            .field("base", &self.base)
+            .field("authority", &self.authority)
+            .field("policy", &self.policy)
+            .field("kept", &self.kept)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A request signed and verified: the account that sent it and what it said.
@@ -120,12 +146,15 @@ pub(crate) struct Asked {
 const ACCOUNTS: &str = "accounts";
 /// The folder the account each certificate was ordered by is noted in.
 const ORDERED: &str = "ordered";
+/// Where renewal information is asked for, the certificate's identifier
+/// after it (RFC 9773 section 4).
+const RENEWAL_INFO: &str = "/renewal-info/";
 
 impl Books {
     /// Books for a server reached at `base`, `https://host:port`, its
     /// accounts read from the authority's folder where it keeps one.
     #[must_use]
-    pub fn new(base: String, authority: Arc<Authority>, policy: Policy) -> Self {
+    pub(crate) fn new(base: String, authority: Arc<Authority>, policy: Policy) -> Self {
         let kept = authority
             .issuer()
             .register()
@@ -153,32 +182,33 @@ impl Books {
 
     /// The directory's URL.
     #[must_use]
-    pub fn directory(&self) -> String {
+    pub(crate) fn directory(&self) -> String {
         self.url("/directory")
     }
 
     /// The answer to `request`, a fresh nonce on every one.
     #[must_use]
-    pub fn answer(&self, request: &Request) -> Response {
+    pub(crate) fn answer(&self, request: &Request) -> Response {
         let answer = match (request.method.as_str(), request.path.as_str()) {
             ("GET", "/directory") => Ok(json_response(200, &self.directory_json())),
             ("GET", "/new-nonce") => Ok(Response::new(204)),
             ("HEAD", "/new-nonce") => Ok(Response::new(200)),
-            ("GET", path) if path.starts_with("/renewal-info/") => {
-                self.renewal_info(&path["/renewal-info/".len()..])
+            ("GET", path) if path.starts_with(RENEWAL_INFO) => {
+                self.renewal_info(path.trim_prefix(RENEWAL_INFO))
             }
             ("GET", path) => crate::server::published(&self.authority, path)
                 .ok_or_else(|| Problem::new(404, "malformed", format!("nothing at {path}"))),
             ("POST", path) => self.signed(path, &request.body),
             (_, path) => Err(Problem::new(404, "malformed", format!("nothing at {path}"))),
         };
-        let nonce = codec::base64::encode_url_unpadded(&codec::random::array::<16>());
-        self.state().nonces.give(nonce.clone(), provision::now());
-        answer
+        let nonce = codec::random::array::<16>();
+        let response = answer
             .unwrap_or_else(|problem| problem.response())
-            .header("Replay-Nonce", &nonce)
+            .header("Replay-Nonce", &codec::base64::encode_url_unpadded(&nonce))
             .header("Cache-Control", "no-store")
-            .header("Link", &format!("<{}>;rel=\"index\"", self.directory()))
+            .header("Link", &format!("<{}/directory>;rel=\"index\"", self.base));
+        self.state().nonces.give(nonce, provision::now());
+        response
     }
 
     /// The directory object (RFC 8555 section 7.1.1), `renewalInfo` its
@@ -204,11 +234,10 @@ impl Books {
                 "a nonce this server did not give",
             ));
         }
-        if signed.url != self.url(path) {
+        if signed.url.strip_prefix(self.base.as_str()) != Some(path) {
             return Err(Problem::unauthorized(format!(
-                "signed for {} and sent to {}",
-                signed.url,
-                self.url(path)
+                "signed for {} and sent to {}{path}",
+                signed.url, self.base
             )));
         }
         if path == "/new-account" {
@@ -226,13 +255,14 @@ impl Books {
             Signer::Account(account_url) => account_url,
         };
         let account = account_url
-            .strip_prefix(&self.url("/account/"))
+            .strip_prefix(self.base.as_str())
+            .and_then(|rest| rest.strip_prefix("/account/"))
             .and_then(|index| index.parse::<usize>().ok())
             .filter(|index| {
-                self.state()
-                    .accounts
-                    .get(*index)
-                    .is_some_and(|key| signed.verified_by(key))
+                // Verified outside the lock: a signature checked holds no
+                // other request up.
+                let key = self.state().accounts.get(*index).cloned();
+                key.is_some_and(|key| signed.verified_by(&key))
             })
             .ok_or_else(|| Problem::new(400, "accountDoesNotExist", "no such account"))?;
         let from = Asked {
@@ -255,19 +285,23 @@ impl Books {
         }
         let existing = signed.json()?.get("onlyReturnExisting") == Some(&Value::Bool(true));
         let mut state = self.state();
-        let (index, status) = match state.accounts.iter().position(|known| known == key) {
+        let found = state.accounts.iter().position(|known| known == key);
+        let (index, status) = match found {
             Some(index) => (index, 200),
             None if existing => {
                 return Err(Problem::new(400, "accountDoesNotExist", "no such account"));
             }
             None => {
+                let index = state.accounts.len();
                 state.accounts.push(key.clone());
-                let index = state.accounts.len() - 1;
-                self.keep_account(index, key)?;
                 (index, 201)
             }
         };
         drop(state);
+        // Kept outside the lock: a file written holds no other request up.
+        if status == 201 {
+            self.keep_account(index, key)?;
+        }
         Ok(json_response(status, &self.account_json(index))
             .header("Location", &self.url(&format!("/account/{index}"))))
     }
@@ -344,7 +378,7 @@ impl Books {
             .and_then(|()| {
                 secret::private_file::create_readable(
                     &folder.join(serial),
-                    account.to_string().as_bytes(),
+                    account.format_into(&mut NumBuffer::new()).as_bytes(),
                 )
             })
             .map_err(|failure| Problem::new(500, "serverInternal", failure.to_string()))
@@ -386,5 +420,5 @@ pub(crate) fn json_response(status: u16, value: &Value) -> Response {
 
 /// `unix` as RFC 3339 writes it, in UTC (`codec::civil`).
 pub(crate) fn rfc3339(unix: i64) -> String {
-    codec::civil::rfc3339_nanos(i128::from(unix) * 1_000_000_000)
+    codec::civil::rfc3339_nanos(i128::from(unix).saturating_mul(1_000_000_000))
 }

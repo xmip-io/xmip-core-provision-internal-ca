@@ -28,12 +28,13 @@ impl<T> Default for Expiring<T> {
 }
 
 impl<T: Expires> Expiring<T> {
-    /// Keep `value`: the number it is reached by.
-    pub(crate) fn insert(&mut self, value: T) -> usize {
+    /// Keep `value`: the number it is reached by, and the value as kept.
+    pub(crate) fn insert(&mut self, value: T) -> (usize, &T) {
         let number = self.next;
-        self.next += 1;
-        self.entries.insert(number, value);
-        number
+        // One number a request: at a million a second, 2^64 take half a
+        // million years, so the count never reaches where it would stop.
+        self.next = self.next.saturating_add(1);
+        (number, self.entries.entry(number).or_insert(value))
     }
 
     /// The entry `number`, where it is kept.
@@ -83,12 +84,12 @@ mod tests {
     #[test]
     fn an_entry_past_its_expiry_is_dropped_and_its_number_never_given_again() {
         let mut kept = Expiring::default();
-        let early = kept.insert(Until(100));
-        let late = kept.insert(Until(200));
+        let (early, _) = kept.insert(Until(100));
+        let (late, _) = kept.insert(Until(200));
         kept.prune(100);
         assert!(kept.get(early).is_none(), "expired at 100");
         assert!(kept.get(late).is_some());
-        assert_eq!(kept.insert(Until(300)), late + 1);
+        assert_eq!(kept.insert(Until(300)).0, late + 1);
         kept.prune(1_000);
         assert_eq!(kept.len(), 0);
     }

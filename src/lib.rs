@@ -1,4 +1,14 @@
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    warn(
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing,
+        reason = "reads the ACME requests and the DNS answers a Party sends: a count or \
+                  offset that does not fit is refused, never a panic; the tests index what \
+                  they wrote"
+    )
+)]
 
 //! The cluster's own certificate authority. A technology of
 //! `xmip-core-provision`.

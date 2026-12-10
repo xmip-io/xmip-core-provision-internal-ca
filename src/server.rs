@@ -7,6 +7,7 @@
 //! connections answered side by side, each within one deadline in all, its
 //! handshake, request and answer (`acme::Listening`).
 
+use std::borrow::Cow;
 use std::io::BufReader;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::Arc;
@@ -19,7 +20,9 @@ use tls::bounded::{Exchange, handshaken_by};
 use crate::Authority;
 use crate::books::{Books, Policy};
 
-/// The authority's ACME server, answering until dropped.
+/// The authority's ACME server, answering until stopped
+/// ([`Serving::stop`]) or dropped.
+#[derive(Debug)]
 pub struct Serving {
     directory: String,
     listening: Listening,
@@ -50,7 +53,7 @@ impl Serving {
             names,
             Purpose::Receive,
             now,
-            now + policy.lifetime,
+            now.saturating_add(policy.lifetime),
         )?;
         let config = tls::server_config(chain.as_bytes(), key.pem().as_bytes())
             .map(Arc::new)
@@ -94,6 +97,16 @@ impl Serving {
     pub const fn address(&self) -> SocketAddr {
         self.listening.address()
     }
+
+    /// Stop serving, every connection in progress ended and joined
+    /// (`acme::Listening::stop`).
+    ///
+    /// # Errors
+    ///
+    /// Where a thread serving the authority panicked.
+    pub fn stop(self) -> Result<()> {
+        self.listening.stop()
+    }
 }
 
 /// One connection: the handshake, one request, its answer, `400` where
@@ -113,7 +126,15 @@ fn answer(connection: &Connection, config: &Arc<tls::ServerConfig>, books: &Book
     let Ok(Some(request)) = read_request_or_refuse(&mut BufReader::new(&mut exchange)) else {
         return;
     };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "an answer that fails is what the asking node sees; it asks again"
+    )]
     let _ = write_response(&mut exchange, &books.answer(&request));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the answer is written; a close that fails ends the connection all the same"
+    )]
     let _ = exchange.close();
 }
 
@@ -130,21 +151,23 @@ pub(crate) fn published(authority: &Authority, path: &str) -> Option<Response> {
     let (kind, body) = match path {
         provision::CRL_PATH => (
             "application/pkix-crl",
-            authority.issuer().revocation_list(provision::now()).ok()?,
+            Cow::Owned(authority.issuer().revocation_list(provision::now()).ok()?),
         ),
-        provision::AUTHORITY_PATH => ("application/pkix-cert", anchor()?),
+        provision::AUTHORITY_PATH => ("application/pkix-cert", Cow::Owned(anchor()?)),
         "/authority.pem" => (
             "application/x-pem-file",
-            authority.anchor().as_bytes().to_vec(),
+            Cow::Borrowed(authority.anchor().as_bytes()),
         ),
         _ => return None,
     };
     Some(Response::new(200).header("Content-Type", kind).body(&body))
 }
 
-/// The authority's plain-HTTP publication, answering until dropped: what
+/// The authority's plain-HTTP publication, answering until stopped
+/// ([`Publishing::stop`]) or dropped: what
 /// [`published`] answers and nothing else, for a verifier that fetches a
 /// revocation list before it trusts any TLS (RFC 5280 section 4.2.1.13).
+#[derive(Debug)]
 pub struct Publishing {
     listening: Listening,
 }
@@ -169,6 +192,10 @@ impl Publishing {
                     .then(|| published(&authority, &request.path))
                     .flatten()
                     .unwrap_or_else(|| Response::new(404));
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "an answer that fails is what the verifier sees; it fetches again"
+                )]
                 let _ = write_response(reading.get_mut(), &answer);
             },
         )?;
@@ -179,5 +206,15 @@ impl Publishing {
     #[must_use]
     pub const fn address(&self) -> SocketAddr {
         self.listening.address()
+    }
+
+    /// Stop publishing, every connection in progress ended and joined
+    /// (`acme::Listening::stop`).
+    ///
+    /// # Errors
+    ///
+    /// Where a thread publishing the authority panicked.
+    pub fn stop(self) -> Result<()> {
+        self.listening.stop()
     }
 }
