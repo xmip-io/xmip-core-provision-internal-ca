@@ -119,10 +119,10 @@ fn answer(connection: &Connection, config: &Arc<tls::ServerConfig>, books: &Book
     let Ok(mut guarded) = tls::server(tcp, Arc::clone(config)) else {
         return;
     };
-    if handshaken_by(&mut guarded, connection.until, connection.watch()).is_err() {
+    if handshaken_by(&mut guarded, connection.until, &connection.reads).is_err() {
         return;
     }
-    let mut exchange = Exchange::until(&mut guarded, connection.until, connection.watch());
+    let mut exchange = Exchange::until(&mut guarded, connection.until, &connection.reads);
     let Ok(Some(request)) = read_request_or_refuse(&mut BufReader::new(&mut exchange)) else {
         return;
     };
