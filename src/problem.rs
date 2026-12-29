@@ -47,7 +47,7 @@ impl Problem {
             "status": self.status,
         });
         Response::new(self.status)
-            .header("Content-Type", "application/problem+json")
+            .header(codec::header::CONTENT_TYPE, codec::mime::PROBLEM_JSON)
             .body(document.to_string().as_bytes())
     }
 }

@@ -84,7 +84,10 @@ impl Books {
         });
         let body = self.order_json(order, index);
         drop(state);
-        Ok(json_response(201, &body).header("Location", &self.url(&format!("/order/{index}"))))
+        Ok(json_response(201, &body).header(
+            codec::header::LOCATION,
+            &self.url(&format!("/order/{index}")),
+        ))
     }
 
     /// An order, as its account asks for it again.
@@ -275,7 +278,10 @@ impl Books {
             .and_then(|order| order.chain.as_deref())
             .ok_or_else(|| Problem::new(404, "malformed", "no such certificate"))?;
         let answer = Response::new(200)
-            .header("Content-Type", "application/pem-certificate-chain")
+            .header(
+                codec::header::CONTENT_TYPE,
+                "application/pem-certificate-chain",
+            )
             .body(chain.as_bytes());
         drop(state);
         Ok(answer)
@@ -429,7 +435,7 @@ mod tests {
         let account = opened
             .headers
             .iter()
-            .find(|(name, _)| name == "Location")
+            .find(|(name, _)| name == codec::header::LOCATION)
             .map(|(_, value)| value.clone())
             .expect("the answer should carry the account's URL");
         let order = |names: &[&str]| {

@@ -160,7 +160,11 @@ pub(crate) fn published(authority: &Authority, path: &str) -> Option<Response> {
         ),
         _ => return None,
     };
-    Some(Response::new(200).header("Content-Type", kind).body(&body))
+    Some(
+        Response::new(200)
+            .header(codec::header::CONTENT_TYPE, kind)
+            .body(&body),
+    )
 }
 
 /// The authority's plain-HTTP publication, answering until stopped

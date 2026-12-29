@@ -67,7 +67,8 @@ fn fetched(address: std::net::SocketAddr, path: &str) -> Vec<u8> {
     let tcp =
         net::connect(address, Some(Duration::from_secs(5))).expect("the connection should open");
     let mut writer = tcp.try_clone().expect("the stream should clone");
-    let request = net::http::Request::new("GET", path.to_string()).header("Host", HOST);
+    let request =
+        net::http::Request::new("GET", path.to_string()).header(codec::header::HOST, HOST);
     net::http::write_request(&mut writer, &request).expect("the request should write");
     writer.flush().expect("the request should flush");
     let answer = net::http::read_response(&mut BufReader::new(tcp)).expect("an answer should come");

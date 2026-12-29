@@ -48,8 +48,10 @@ impl Books {
         let body = json!({
             "suggestedWindow": { "start": rfc3339(start), "end": rfc3339(end) },
         });
-        Ok(json_response(200, &body)
-            .header("Retry-After", ASK_AGAIN.format_into(&mut NumBuffer::new())))
+        Ok(json_response(200, &body).header(
+            codec::header::RETRY_AFTER,
+            ASK_AGAIN.format_into(&mut NumBuffer::new()),
+        ))
     }
 
     /// A new order's `replaces` (RFC 9773 section 5): a certificate this

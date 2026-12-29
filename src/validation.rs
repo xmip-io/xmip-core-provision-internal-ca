@@ -31,7 +31,7 @@ pub(crate) fn http01(name: &str, port: u16, token: &str, authorization: &str) ->
     let tcp = net::connect((name, port), wait).map_err(|failure| {
         ProvisionError::new(format!("http-01 found nothing at {name}:{port}: {failure}"))
     })?;
-    let request = Request::new("GET", format!("{PREFIX}{token}")).header("Host", name);
+    let request = Request::new("GET", format!("{PREFIX}{token}")).header(codec::header::HOST, name);
     let mut writer = tcp
         .try_clone()
         .map_err(|failure| ProvisionError::new(format!("http-01: {failure}")))?;

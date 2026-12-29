@@ -294,8 +294,10 @@ impl Books {
         if status == 201 {
             self.keep_account(index, key)?;
         }
-        Ok(json_response(status, &self.account_json(index))
-            .header("Location", &self.url(&format!("/account/{index}"))))
+        Ok(json_response(status, &self.account_json(index)).header(
+            codec::header::LOCATION,
+            &self.url(&format!("/account/{index}")),
+        ))
     }
 
     /// An account object (RFC 8555 section 7.1.2).
@@ -345,7 +347,7 @@ impl Books {
 /// `value` as a JSON answer with `status`.
 pub(crate) fn json_response(status: u16, value: &Value) -> Response {
     Response::new(status)
-        .header("Content-Type", "application/json")
+        .header(codec::header::CONTENT_TYPE, codec::mime::JSON)
         .body(value.to_string().as_bytes())
 }
 
